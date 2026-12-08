@@ -1,0 +1,17 @@
+{
+  "name": "tennis-vibe",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Tennis Vibe – app quản lý nhiều hội tennis (Firebase), mỗi hội một link và dữ liệu riêng",
+  "scripts": {
+    "test": "npm run test:rules && npm run test:web",
+    "test:web": "firebase emulators:exec --only auth,firestore --project demo-tv \"node tests/web.js\"",
+    "test:rules": "firebase emulators:exec --only firestore --project demo-tv \"node tests/rules.mjs\""
+  },
+  "devDependencies": {
+    "playwright": "^1.40.0",
+    "firebase": "^10.12.2",
+    "firebase-tools": "^13.0.0",
+    "@firebase/rules-unit-testing": "^3.0.4"
+  }
+}

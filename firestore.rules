@@ -1,0 +1,94 @@
+rules_version = '2';
+// Quy tắc bảo mật Firestore cho Tennis Vibe (nhiều hội, mỗi hội một nhánh clubs/{mã hội}).
+// Dán toàn bộ file này vào Firebase Console → Firestore Database → Rules → Publish.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signed() { return request.auth != null; }
+
+    // ===== Chủ nền tảng (người vận hành Tennis Vibe) =====
+    function isPlat() {
+      return signed() && exists(/databases/$(database)/documents/platform/owner)
+        && get(/databases/$(database)/documents/platform/owner).data.uid == request.auth.uid;
+    }
+    // ===== Quyền trong từng hội =====
+    function isOwner(cid) {
+      return signed() && exists(/databases/$(database)/documents/clubs/$(cid)/club/owner)
+        && get(/databases/$(database)/documents/clubs/$(cid)/club/owner).data.uid == request.auth.uid;
+    }
+    function isAdmin(cid) { return isOwner(cid) || (signed() && exists(/databases/$(database)/documents/clubs/$(cid)/admins/$(request.auth.uid))); }
+    function isEditor(cid) { return isAdmin(cid) || (signed() && exists(/databases/$(database)/documents/clubs/$(cid)/editors/$(request.auth.uid))); }
+    // Hội phải tồn tại và không bị khoá thì mới ghi được
+    function open(cid) {
+      return exists(/databases/$(database)/documents/clubs/$(cid))
+        && get(/databases/$(database)/documents/clubs/$(cid)).data.get('status', 'active') == 'active';
+    }
+    function canW(cid) { return isEditor(cid) && open(cid); }
+    function secret(c) { return c in ['contacts', 'joins', 'jvotes', 'requests', 'admins', 'editors']; }
+
+    // Chủ nền tảng: người đầu tiên nhận quyền (chỉ một lần)
+    match /platform/owner {
+      allow read: if true;
+      allow create: if signed() && request.resource.data.uid == request.auth.uid;
+      allow update, delete: if isPlat();
+    }
+    // Cài đặt nền tảng: giá bản Trả phí, giới hạn bản Free, tài khoản nhận tiền
+    match /platform/info {
+      allow read: if true;
+      allow write: if isPlat();
+    }
+    // Yêu cầu tạo hội: mỗi tài khoản một yêu cầu của chính mình, luôn ở trạng thái chờ duyệt; chủ nền tảng duyệt
+    match /clubReqs/{u} {
+      allow read: if isPlat() || (signed() && request.auth.uid == u);
+      allow create, update: if (signed() && request.auth.uid == u && request.resource.data.status == 'pending') || isPlat();
+      allow delete: if isPlat() || (signed() && request.auth.uid == u);
+    }
+    // Yêu cầu nâng cấp bản Trả phí: quản trị của hội gửi, chủ nền tảng xử lý
+    match /upReqs/{cid} {
+      allow read: if isPlat() || isAdmin(cid);
+      allow create, update: if isAdmin(cid) && request.resource.data.cid == cid;
+      allow delete: if isPlat() || isAdmin(cid);
+    }
+    // Thông tin hội (tên, gói, trạng thái): ai cũng xem được một hội; chỉ chủ nền tảng liệt kê và sửa
+    match /clubs/{cid} {
+      allow get: if true;
+      allow list: if isPlat();
+      allow write: if isPlat();
+
+      // Chủ hội: do chủ nền tảng gán khi duyệt; chủ hội tự chuyển quyền cho người khác được
+      match /club/owner {
+        allow read: if true;
+        allow create, delete: if isPlat();
+        allow update: if isPlat() || isOwner(cid);
+      }
+      match /admins/{u} {
+        allow read: if isAdmin(cid) || (signed() && request.auth.uid == u);
+        allow write: if isOwner(cid);
+      }
+      match /editors/{u} {
+        allow read: if isAdmin(cid) || (signed() && request.auth.uid == u);
+        allow write: if isAdmin(cid);
+        allow create: if isEditor(cid) && request.resource.data.join is string
+          && get(/databases/$(database)/documents/clubs/$(cid)/joins/$(request.resource.data.join)).data.uid == u;
+      }
+      match /requests/{u} {
+        allow read: if isAdmin(cid) || (signed() && request.auth.uid == u);
+        allow create, update: if signed() && request.auth.uid == u && open(cid);
+        allow delete: if isAdmin(cid) || (signed() && request.auth.uid == u);
+      }
+      match /joins/{id} {
+        allow create: if open(cid) && signed() && (request.resource.data.get('uid', null) == request.auth.uid
+          || (isEditor(cid) && request.resource.data.get('uid', null) == null));
+        allow read, delete: if isEditor(cid);
+        allow update: if canW(cid) && request.resource.data.get('uid', null) == resource.data.get('uid', null);
+      }
+      match /contacts/{id} { allow read: if isEditor(cid); allow write: if canW(cid); }
+      match /jvotes/{id} { allow read: if isEditor(cid); allow write: if canW(cid); }
+
+      // Dữ liệu khác của hội: ai cũng xem (trang công khai), chỉ thành viên được ghi của CHÍNH hội đó mới sửa
+      match /{col}/{id} {
+        allow read: if !secret(col);
+        allow write: if canW(cid) && !secret(col) && !(col == 'club' && id == 'owner');
+      }
+    }
+  }
+}
